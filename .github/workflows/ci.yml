@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Smoke test CLI and fixtures
+        run: |
+          python config-confessions/scripts/cfg.py --version
+          python config-confessions/scripts/cfg.py doctor --format json
+          python config-confessions/scripts/cfg.py demo --format json > /tmp/demo.json
+          python config-confessions/scripts/cfg.py audit --config-file examples/clean_trainer/experiment.yaml --entry examples/clean_trainer/train.py --fail-on-dead
+          python config-confessions/scripts/cfg.py audit --config-file examples/placebo-trainer/experiment.yaml --entry examples/placebo-trainer/train.py --format sarif --output /tmp/placebo.sarif

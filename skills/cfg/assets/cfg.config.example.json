@@ -1,0 +1,9 @@
+{
+  "config_file": "experiment.yaml",
+  "entry": "train.py",
+  "smoke_cmd": "python train.py --config experiment.yaml",
+  "timeout": 15.0,
+  "fail_on_dead": true,
+  "format": "terminal",
+  "verbose": false
+}

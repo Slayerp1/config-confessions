@@ -1,0 +1,7 @@
+# Placebo Trainer experiment configuration
+learning_rate: 0.0003
+batch_size: 64
+warmup_steps: 500
+dropout: 0.25
+epochs: 3
+seed: 42

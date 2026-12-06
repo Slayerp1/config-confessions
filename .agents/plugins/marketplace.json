@@ -1,0 +1,13 @@
+{
+  "name": "config-confessions-marketplace",
+  "owner": {
+    "name": "Himanshu Tripathi"
+  },
+  "plugins": [
+    {
+      "name": "config-confessions",
+      "source": "./",
+      "description": "Interrogate config files against Python code to catch dead keys, typo suspects, CLI default clashes, and hardcoded shadowing (/cfg)."
+    }
+  ]
+}

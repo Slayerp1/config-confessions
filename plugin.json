@@ -1,0 +1,18 @@
+{
+  "name": "config-confessions",
+  "displayName": "Config Confessions",
+  "version": "0.1.0",
+  "description": "Interrogate YAML, JSON, TOML, and INI configs against Python code to catch dead keys, typo suspects, CLI default clashes, and hardcoded shadowing (/cfg).",
+  "author": {
+    "name": "Himanshu Tripathi"
+  },
+  "homepage": "https://github.com/himanshu5trpth/config-confessions",
+  "repository": "https://github.com/himanshu5trpth/config-confessions",
+  "license": "MIT",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Run /cfg on this repository and show the Parameter Lineage Board",
+    "Find dead YAML keys, typo suspects, and hardcoded overrides in train.py",
+    "Generate a strict Pydantic schema and non-mutating wiring repair diff"
+  ]
+}

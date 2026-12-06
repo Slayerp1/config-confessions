@@ -1,0 +1,20 @@
+{
+  "name": "config-confessions",
+  "version": "0.1.0",
+  "description": "Audit config-to-code wiring for dead keys, typo suspects, default clashes, and hardcoded constant shadowing (/cfg).",
+  "author": {
+    "name": "Himanshu Tripathi"
+  },
+  "repository": "https://github.com/himanshu5trpth/config-confessions",
+  "license": "MIT",
+  "keywords": [
+    "ai-agent-skill",
+    "static-analysis",
+    "yaml",
+    "config-validation",
+    "python-ast",
+    "sarif",
+    "mlops",
+    "cfg"
+  ]
+}

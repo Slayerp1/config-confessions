@@ -1,0 +1,49 @@
+$ cfg --version
+Config Confessions (cfg) 0.1.0
+
+$ cfg demo
+=== Config Confessions (cfg v0.1.0) ===
+Config : C:\Users\himan\PycharmProjects\Here I make my Skills\config-confessions\config-confessions\examples\placebo-trainer\experiment.yaml
+Entry  : C:\Users\himan\PycharmProjects\Here I make my Skills\config-confessions\config-confessions\examples\placebo-trainer\train.py (2 module(s) inspected)
+Wiring Fidelity Score: 0/100  |  Verdict: Full Confession Required
+Detective Note: Your config file is a work of fiction. The training loop never even read the script.
+Counts : PASS=2  FAIL=4  WARNING=0  UNKNOWN=0  NOT_RUN=0
+
+Interrogation Findings (8):
+  [FAIL] SHADOWED_KEY (CFG-SHADOW-001) — Config key 'learning_rate' shadowed by hardcoded constant 0.01
+     Where : model.py:9
+     Fix   : Remove the hardcoded assignment to 'lr' at model.py:9 and use the parsed config value.
+  [WARNING] DEFAULT_CLASH (CFG-CLASH-001) — Default clash on 'batch_size': config=64 vs CLI=32
+     Where : train.py:32
+     Fix   : Use default=None in argparse so config values are not silently overridden unless a CLI flag is explicitly passed.
+  [FAIL] TYPO_SUSPECT (CFG-TYPO-001) — Typo suspect: config declares 'warmup_steps' but code reads 'warmup_step'
+     Where : model.py:12
+     Fix   : Rename 'warmup_step' to 'warmup_steps' at model.py:12 (or fix the config key spelling).
+  [FAIL] DEAD_KEY (CFG-DEAD-001) — Dead config key 'dropout' is never read in code
+     Where : C:\Users\himan\PycharmProjects\Here I make my Skills\config-confessions\config-confessions\examples\placebo-trainer\experiment.yaml:5
+     Fix   : Wire 'dropout' into your training/runtime code or remove the dead key from the config file.
+  [FAIL] PLACEBO_NO_EFFECT (CFG-PERTURB-001) — Perturbing 'learning_rate' produced zero observable effect
+     Where : C:\Users\himan\PycharmProjects\Here I make my Skills\config-confessions\config-confessions\examples\placebo-trainer\experiment.yaml:2
+     Fix   : Verify 'learning_rate' actually drives downstream logic rather than being overwritten or ignored.
+  [FAIL] PLACEBO_NO_EFFECT (CFG-PERTURB-001) — Perturbing 'batch_size' produced zero observable effect
+     Where : C:\Users\himan\PycharmProjects\Here I make my Skills\config-confessions\config-confessions\examples\placebo-trainer\experiment.yaml:3
+     Fix   : Verify 'batch_size' actually drives downstream logic rather than being overwritten or ignored.
+  [FAIL] PLACEBO_NO_EFFECT (CFG-PERTURB-001) — Perturbing 'warmup_steps' produced zero observable effect
+     Where : C:\Users\himan\PycharmProjects\Here I make my Skills\config-confessions\config-confessions\examples\placebo-trainer\experiment.yaml:4
+     Fix   : Verify 'warmup_steps' actually drives downstream logic rather than being overwritten or ignored.
+  [FAIL] PLACEBO_NO_EFFECT (CFG-PERTURB-001) — Perturbing 'dropout' produced zero observable effect
+     Where : C:\Users\himan\PycharmProjects\Here I make my Skills\config-confessions\config-confessions\examples\placebo-trainer\experiment.yaml:5
+     Fix   : Verify 'dropout' actually drives downstream logic rather than being overwritten or ignored.
+
+Parameter Lineage Summary:
+  Key                        Val              CLI Flag         AST Reads              Smoke              Perturb            Status
+  --------------------------------------------------------------------------------------------------------------------------------
+  learning_rate              0.0003           -                model.py:8             OBSERVED_READ      PLACEBO_NO_EFFECT  FAIL
+  batch_size                 64               --batch-size     train.py:38            OBSERVED_READ      PLACEBO_NO_EFFECT  FAIL
+  warmup_steps               500              -                -                      UNOBSERVED         PLACEBO_NO_EFFECT  FAIL
+  dropout                    0.25             -                -                      UNOBSERVED         PLACEBO_NO_EFFECT  FAIL
+  epochs                     3                -                train.py:36            BEHAVIOR_VERIFIED  BEHAVIOR_VERIFIED  PASS
+  seed                       42               -                train.py:37            BEHAVIOR_VERIFIED  BEHAVIOR_VERIFIED  PASS
+
+$ cfg audit --config-file examples/placebo-trainer/experiment.yaml --entry examples/placebo-trainer/train.py --format html --output lineage-board.html
+Wrote report to C:\Users\himan\AppData\Local\Temp\cfg-demo-gif-trm69011\lineage-board.html
