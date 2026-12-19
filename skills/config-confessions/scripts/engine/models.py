@@ -107,6 +107,29 @@ class CliFlag:
     has_default: bool
     file: str
     line: int
+    # Subcommand path ("" for the root parser, "train" or "train eval" for nested subparsers)
+    subcommand: str = ""
+    # Argument group label, e.g. "mutually exclusive group" or "argument group 'optim'"
+    group: str = ""
+    # Where the default comes from: "add_argument" or "set_defaults"
+    default_source: str = "add_argument"
+
+    @property
+    def context(self) -> str:
+        """Human-readable parser context; empty for a plain flag on the root parser."""
+        parts = []
+        if self.subcommand:
+            parts.append(f"subcommand '{self.subcommand}'")
+        if self.group:
+            parts.append(self.group)
+        return ", ".join(parts)
+
+    @property
+    def display(self) -> str:
+        """Flag spelling as shown in reports, e.g. `--lr` or `set_defaults(lr=...)`."""
+        if self.flags:
+            return ", ".join(self.flags)
+        return f"set_defaults({self.name}=...)"
 
 
 @dataclass

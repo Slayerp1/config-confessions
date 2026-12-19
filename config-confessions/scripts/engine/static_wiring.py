@@ -116,6 +116,56 @@ def _const_value(node: ast.AST | None) -> tuple[bool, Any]:
     return False, None
 
 
+ROOT_PARSER_CTX: dict[str, Any] = {"kind": "parser", "path": (), "group": ""}
+
+
+def _resolve_argparse_ctx(node: ast.AST, ctx_vars: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """Resolve which argparse parser / subparsers action / group an expression refers to.
+
+    Contexts are dicts with `kind` ("parser" or "subparsers"), `path` (tuple of subcommand names)
+    and `group` (argument group label, "" when the flag sits directly on the parser).
+    """
+    if isinstance(node, ast.Name):
+        return ctx_vars.get(node.id)
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    fname = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+    if fname == "ArgumentParser":
+        return dict(ROOT_PARSER_CTX)
+    if not isinstance(func, ast.Attribute):
+        return None
+    recv = _resolve_argparse_ctx(func.value, ctx_vars)
+    if fname == "add_subparsers":
+        if recv is None or recv["kind"] == "parser":
+            path = recv["path"] if recv else ()
+            return {"kind": "subparsers", "path": path, "group": ""}
+        return None
+    if fname == "add_parser":
+        if recv is not None and recv["kind"] == "subparsers" and node.args:
+            ok, name = _const_value(node.args[0])
+            if ok and isinstance(name, str):
+                return {"kind": "parser", "path": (*recv["path"], name), "group": ""}
+        return None
+    if fname in ("add_mutually_exclusive_group", "add_argument_group"):
+        base = recv if recv is not None and recv["kind"] == "parser" else ROOT_PARSER_CTX
+        if fname == "add_mutually_exclusive_group":
+            label = "mutually exclusive group"
+        else:
+            title = None
+            if node.args:
+                ok, tv = _const_value(node.args[0])
+                title = tv if ok and isinstance(tv, str) else None
+            for kw in node.keywords:
+                if kw.arg == "title":
+                    ok, tv = _const_value(kw.value)
+                    title = tv if ok and isinstance(tv, str) else title
+            label = f"argument group '{title}'" if title else "argument group"
+        group = f"{base['group']} > {label}" if base["group"] else label
+        return {"kind": "parser", "path": base["path"], "group": group}
+    return None
+
+
 def _is_config_like_root(name: str, extra_names: set[str]) -> bool:
     low = name.lower()
     if name in extra_names or low in CONFIG_LIKE_NAMES:
@@ -359,11 +409,41 @@ def _analyze_file(py_path: Path, analysis: StaticAnalysis, root_dir: Path) -> No
                     if isinstance(tgt, ast.Name):
                         config_vars.add(tgt.id)
 
+    # Map variables to argparse parsers, subparsers and argument groups (in source order, so that
+    # `sub = parser.add_subparsers()` is known before `train = sub.add_parser("train")`).
+    ctx_vars: dict[str, dict[str, Any]] = {}
+    assigns = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Call)
+    ]
+    for asg in sorted(assigns, key=lambda n: (n.lineno, n.col_offset)):
+        targets = asg.targets if isinstance(asg, ast.Assign) else [asg.target]
+        ctx = _resolve_argparse_ctx(asg.value, ctx_vars)  # type: ignore[arg-type]
+        for tgt in targets:
+            if isinstance(tgt, ast.Name):
+                if ctx is not None:
+                    ctx_vars[tgt.id] = ctx
+                else:
+                    ctx_vars.pop(tgt.id, None)
+
+    set_defaults_calls: list[tuple[dict[str, Any], str, Any, int]] = []
+    file_flags: list[CliFlag] = []
+
     # Extract argparse flags and os.getenv
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             attr = node.func.attr
-            if attr == "add_argument":
+            if attr == "set_defaults":
+                sd_ctx = _resolve_argparse_ctx(node.func.value, ctx_vars)
+                if sd_ctx is not None and sd_ctx["kind"] == "parser":
+                    for kw in node.keywords:
+                        if kw.arg is None:
+                            continue
+                        ok, dv = _const_value(kw.value)
+                        if ok:
+                            set_defaults_calls.append((sd_ctx, kw.arg, dv, node.lineno))
+            elif attr == "add_argument":
                 flags: list[str] = []
                 for arg in node.args:
                     ok, val = _const_value(arg)
@@ -387,7 +467,10 @@ def _analyze_file(py_path: Path, analysis: StaticAnalysis, root_dir: Path) -> No
                         long_flags = [f for f in flags if f.startswith("--")]
                         chosen = long_flags[0] if long_flags else flags[0]
                         dest = chosen.lstrip("-").replace("-", "_")
-                    analysis.cli_flags.append(
+                    arg_ctx = _resolve_argparse_ctx(node.func.value, ctx_vars)
+                    if arg_ctx is None or arg_ctx["kind"] != "parser":
+                        arg_ctx = ROOT_PARSER_CTX
+                    file_flags.append(
                         CliFlag(
                             name=dest,
                             flags=flags,
@@ -395,6 +478,8 @@ def _analyze_file(py_path: Path, analysis: StaticAnalysis, root_dir: Path) -> No
                             has_default=has_def,
                             file=rel,
                             line=node.lineno,
+                            subcommand=" ".join(arg_ctx["path"]),
+                            group=arg_ctx["group"],
                         )
                     )
             elif attr in ("getenv", "get"):
@@ -411,6 +496,32 @@ def _analyze_file(py_path: Path, analysis: StaticAnalysis, root_dir: Path) -> No
                             analysis.env_reads.append(
                                 EnvRead(env_var=env_name, default=def_val, file=rel, line=node.lineno)
                             )
+
+    # parser.set_defaults(dest=value) overrides the add_argument default for that (sub)parser
+    file_flags.sort(key=lambda cf: cf.line)
+    for sd_ctx, dest, dv, sd_line in sorted(set_defaults_calls, key=lambda t: t[3]):
+        sub_path = " ".join(sd_ctx["path"])
+        targets = [cf for cf in file_flags if cf.name == dest and cf.subcommand == sub_path]
+        if targets:
+            for cf in targets:
+                cf.default = dv
+                cf.has_default = dv is not None
+                cf.default_source = "set_defaults"
+                cf.line = sd_line
+        else:
+            file_flags.append(
+                CliFlag(
+                    name=dest,
+                    flags=[],
+                    default=dv,
+                    has_default=dv is not None,
+                    file=rel,
+                    line=sd_line,
+                    subcommand=sub_path,
+                    default_source="set_defaults",
+                )
+            )
+    analysis.cli_flags.extend(file_flags)
 
     # Walk scopes sequentially for reads, aliases, and shadow/overwrite bugs
     def scan_block(stmts: list[ast.stmt], var_sources: dict[str, tuple[str, str]], scope_cfg_vars: set[str]) -> None:
@@ -615,6 +726,26 @@ def _analyze_file(py_path: Path, analysis: StaticAnalysis, root_dir: Path) -> No
     scan_block(tree.body, {}, set(config_vars))
 
 
+def _lineage_cli_flag(cfs: list[CliFlag]) -> str:
+    if not cfs:
+        return "-"
+    if len(cfs) == 1 and not cfs[0].context:
+        return cfs[0].display
+    return "; ".join(f"{cf.display} [{cf.context}]" if cf.context else cf.display for cf in cfs)
+
+
+def _lineage_cli_default(cfs: list[CliFlag], is_secret: bool) -> str:
+    with_default = [cf for cf in cfs if cf.has_default]
+    if not with_default:
+        return "-"
+    if len(cfs) == 1 and not cfs[0].context:
+        return format_value(cfs[0].default, is_secret)
+    return "; ".join(
+        f"{format_value(cf.default, is_secret)} [{cf.context}]" if cf.context else format_value(cf.default, is_secret)
+        for cf in with_default
+    )
+
+
 def analyze_static_wiring(
     parsed_cfg: ParsedConfig,
     entry_path: str | Path,
@@ -675,16 +806,17 @@ def analyze_static_wiring(
                 ghost_reads.setdefault(rs.key, []).append(rs)
 
     # Map CLI flags by canonical key or leaf
-    key_cli: dict[str, CliFlag] = {}
+    # (one key can have flags on several subcommands, each with its own default)
+    key_cli: dict[str, list[CliFlag]] = {}
     for cf in analysis.cli_flags:
         if cf.name in declared:
-            key_cli[cf.name] = cf
+            key_cli.setdefault(cf.name, []).append(cf)
         else:
             cands = leaf_to_full.get(cf.name, [])
             if len(cands) == 1:
-                key_cli[cands[0]] = cf
+                key_cli.setdefault(cands[0], []).append(cf)
             else:
-                key_cli.setdefault(cf.name, cf)
+                key_cli.setdefault(cf.name, []).append(cf)
 
     # Map schema dataclass/BaseModel fields
     key_schema: dict[str, SchemaField] = {}
@@ -715,7 +847,7 @@ def analyze_static_wiring(
     dead_keys: list[str] = []
     for full, centry in declared.items():
         reads = key_reads.get(full, [])
-        cf = key_cli.get(full)
+        cfs = key_cli.get(full, [])
         sf = key_schema.get(full)
         shadows = key_shadows.get(full, [])
         read_locs = [f"{r.file}:{r.line}" for r in reads]
@@ -726,8 +858,8 @@ def analyze_static_wiring(
             config_value=centry.display_value,
             config_line=centry.line,
             is_secret=centry.is_secret,
-            cli_flag=", ".join(cf.flags) if cf else "-",
-            cli_default=format_value(cf.default, centry.is_secret) if (cf and cf.has_default) else "-",
+            cli_flag=_lineage_cli_flag(cfs),
+            cli_default=_lineage_cli_default(cfs, centry.is_secret),
             ast_read_sites=read_locs,
             shadow_sites=shadow_locs,
         )
@@ -763,29 +895,40 @@ def analyze_static_wiring(
 
         # Check DEFAULT_CLASH (YAML value vs argparse / schema / .get default)
         if not centry.is_secret:
-            if cf and cf.has_default and cf.default != centry.value:
-                lin.finding_kinds.append("DEFAULT_CLASH")
-                if lin.status == STATUS_PASS:
-                    lin.status = STATUS_WARNING
-                findings.append(
-                    Finding(
-                        rule_id="CFG-CLASH-001",
-                        kind="DEFAULT_CLASH",
-                        severity=FINDING_SEVERITY["DEFAULT_CLASH"],
-                        status=STATUS_WARNING,
-                        key=full,
-                        title=f"Default clash on '{full}': config={centry.display_value} vs CLI={cf.default!r}",
-                        message=(
-                            f"Config file sets '{full}' to {centry.display_value}, but argparse flag "
-                            f"{', '.join(cf.flags)} in {cf.file}:{cf.line} sets default={cf.default!r}."
-                        ),
-                        file=cf.file,
-                        line=cf.line,
-                        evidence=[f"{parsed_cfg.path}:{centry.line}", f"{cf.file}:{cf.line}"],
-                        suggestion="Use default=None in argparse so config values are not silently overridden unless a CLI flag is explicitly passed.",
-                        quip=DETECTIVE_QUIPS["DEFAULT_CLASH"],
+            cli_clashes = [cf for cf in cfs if cf.has_default and cf.default != centry.value]
+            if cli_clashes:
+                if "DEFAULT_CLASH" not in lin.finding_kinds:
+                    lin.finding_kinds.append("DEFAULT_CLASH")
+                for cf in cli_clashes:
+                    if lin.status == STATUS_PASS:
+                        lin.status = STATUS_WARNING
+                    where = f" for {cf.context}" if cf.context else ""
+                    if cf.default_source == "set_defaults":
+                        source_txt = f"set_defaults({cf.name}={cf.default!r}){where} in {cf.file}:{cf.line} overrides the default"
+                        suggestion = (
+                            "Drop the set_defaults() value or align it with the configuration file so the "
+                            "subcommand does not silently override config values."
+                        )
+                    else:
+                        source_txt = f"argparse flag {cf.display}{where} in {cf.file}:{cf.line} sets default={cf.default!r}"
+                        suggestion = "Use default=None in argparse so config values are not silently overridden unless a CLI flag is explicitly passed."
+                    title_ctx = f" ({cf.context})" if cf.context else ""
+                    findings.append(
+                        Finding(
+                            rule_id="CFG-CLASH-001",
+                            kind="DEFAULT_CLASH",
+                            severity=FINDING_SEVERITY["DEFAULT_CLASH"],
+                            status=STATUS_WARNING,
+                            key=full,
+                            title=f"Default clash on '{full}'{title_ctx}: config={centry.display_value} vs CLI={cf.default!r}",
+                            message=f"Config file sets '{full}' to {centry.display_value}, but {source_txt}.",
+                            file=cf.file,
+                            line=cf.line,
+                            evidence=[f"{parsed_cfg.path}:{centry.line}", f"{cf.file}:{cf.line}"],
+                            suggestion=suggestion,
+                            quip=DETECTIVE_QUIPS["DEFAULT_CLASH"],
+                        )
                     )
-                )
             elif sf and sf.has_default and sf.default != centry.value:
                 lin.finding_kinds.append("DEFAULT_CLASH")
                 if lin.status == STATUS_PASS:

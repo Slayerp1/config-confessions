@@ -145,6 +145,62 @@ class ConfigConfessionsTests(unittest.TestCase):
             self.assertIn("DEFAULT_CLASH", kinds)
             self.assertLess(data["wiring_fidelity_score"], 50)
 
+    def test_default_clash_reported_per_subcommand_and_group(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp)
+            (proj / "exp.yaml").write_text("lr: 0.001\nbatch_size: 64\nepochs: 5\nverbose: false\n", encoding="utf-8")
+            (proj / "main.py").write_text(
+                "import argparse\n"
+                "\n"
+                "parser = argparse.ArgumentParser()\n"
+                "parser.add_argument('--config', default=None)\n"
+                "sub = parser.add_subparsers(dest='command')\n"
+                "train = sub.add_parser('train')\n"
+                "train.add_argument('--lr', type=float, default=0.01)\n"
+                "train.add_argument('--batch-size', type=int, default=64)\n"
+                "evalp = sub.add_parser('eval')\n"
+                "evalp.add_argument('--batch-size', type=int, default=32)\n"
+                "evalp.set_defaults(epochs=1)\n"
+                "mode = train.add_mutually_exclusive_group()\n"
+                "mode.add_argument('--verbose', action='store_true', default=True)\n"
+                "mode.add_argument('--quiet', action='store_true')\n"
+                "args = parser.parse_args()\n"
+                "print(args.lr, args.batch_size, args.epochs, args.verbose)\n",
+                encoding="utf-8",
+            )
+            out_json = proj / "out.json"
+            cfg.main(
+                [
+                    "audit",
+                    "--config-file",
+                    str(proj / "exp.yaml"),
+                    "--entry",
+                    str(proj / "main.py"),
+                    "--format",
+                    "json",
+                    "--output",
+                    str(out_json),
+                ]
+            )
+            data = json.loads(out_json.read_text(encoding="utf-8"))
+            clashes = {f["key"]: f for f in data["findings"] if f["kind"] == "DEFAULT_CLASH"}
+
+            # train's --batch-size matches the config; only eval's default of 32 clashes
+            self.assertIn("subcommand 'eval'", clashes["batch_size"]["title"])
+            self.assertEqual(clashes["batch_size"]["line"], 10)
+            self.assertEqual(
+                sum(1 for f in data["findings"] if f["kind"] == "DEFAULT_CLASH" and f["key"] == "batch_size"), 1
+            )
+            self.assertIn("subcommand 'train'", clashes["lr"]["title"])
+            # Subparser set_defaults() counts as a default
+            self.assertIn("set_defaults(epochs=1)", clashes["epochs"]["message"])
+            self.assertIn("subcommand 'eval'", clashes["epochs"]["message"])
+            # Flags inside a mutually exclusive group keep their subcommand and group
+            self.assertIn("subcommand 'train', mutually exclusive group", clashes["verbose"]["title"])
+
+            by_key = {p["key"]: p for p in data["lineage"]}
+            self.assertEqual(by_key["batch_size"]["cli_flag"], "--batch-size [subcommand 'train']; --batch-size [subcommand 'eval']")
+
     def test_smoke_tracer_distinguishes_observed_vs_unobserved(self) -> None:
         res = run_smoke_trace(PLACEBO_DIR, "python train.py --config experiment.yaml", timeout=15.0)
         self.assertTrue(res.ran)
