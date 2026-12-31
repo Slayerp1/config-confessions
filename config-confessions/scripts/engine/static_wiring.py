@@ -166,6 +166,46 @@ def _resolve_argparse_ctx(node: ast.AST, ctx_vars: dict[str, dict[str, Any]]) ->
     return None
 
 
+def _argparse_receiver_contexts(tree: ast.AST) -> dict[int, dict[str, Any] | None]:
+    """Map each add_argument() / set_defaults() call to the context of its receiver.
+
+    Variables are tracked per scope in source order: a function sees the names of the enclosing
+    scope except those it takes as parameters, and its own names do not leak to other functions.
+    """
+    contexts: dict[int, dict[str, Any] | None] = {}
+    scopes: list[tuple[ast.AST, dict[str, dict[str, Any]]]] = [(tree, {})]
+
+    def visit(node: ast.AST, env: dict[str, dict[str, Any]]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            # Queued, so the body also sees names the enclosing scope assigns later
+            scopes.append((node, env))
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child, env)
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            ctx = _resolve_argparse_ctx(node.value, env)
+            for tgt in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(tgt, ast.Name):
+                    if ctx is not None:
+                        env[tgt.id] = ctx
+                    else:
+                        env.pop(tgt.id, None)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in ("add_argument", "set_defaults"):
+                contexts[id(node)] = _resolve_argparse_ctx(node.func.value, env)
+
+    for scope, outer in scopes:  # grows while iterating
+        env = dict(outer)
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            a = scope.args
+            for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg):
+                if arg is not None:
+                    env.pop(arg.arg, None)
+        for stmt in scope.body:  # type: ignore[attr-defined]
+            visit(stmt, env)
+    return contexts
+
+
 def _is_config_like_root(name: str, extra_names: set[str]) -> bool:
     low = name.lower()
     if name in extra_names or low in CONFIG_LIKE_NAMES:
@@ -409,23 +449,7 @@ def _analyze_file(py_path: Path, analysis: StaticAnalysis, root_dir: Path) -> No
                     if isinstance(tgt, ast.Name):
                         config_vars.add(tgt.id)
 
-    # Map variables to argparse parsers, subparsers and argument groups (in source order, so that
-    # `sub = parser.add_subparsers()` is known before `train = sub.add_parser("train")`).
-    ctx_vars: dict[str, dict[str, Any]] = {}
-    assigns = [
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Call)
-    ]
-    for asg in sorted(assigns, key=lambda n: (n.lineno, n.col_offset)):
-        targets = asg.targets if isinstance(asg, ast.Assign) else [asg.target]
-        ctx = _resolve_argparse_ctx(asg.value, ctx_vars)  # type: ignore[arg-type]
-        for tgt in targets:
-            if isinstance(tgt, ast.Name):
-                if ctx is not None:
-                    ctx_vars[tgt.id] = ctx
-                else:
-                    ctx_vars.pop(tgt.id, None)
+    receiver_ctx = _argparse_receiver_contexts(tree)
 
     set_defaults_calls: list[tuple[dict[str, Any], str, Any, int]] = []
     file_flags: list[CliFlag] = []
@@ -435,7 +459,7 @@ def _analyze_file(py_path: Path, analysis: StaticAnalysis, root_dir: Path) -> No
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             attr = node.func.attr
             if attr == "set_defaults":
-                sd_ctx = _resolve_argparse_ctx(node.func.value, ctx_vars)
+                sd_ctx = receiver_ctx.get(id(node))
                 if sd_ctx is not None and sd_ctx["kind"] == "parser":
                     for kw in node.keywords:
                         if kw.arg is None:
@@ -467,7 +491,7 @@ def _analyze_file(py_path: Path, analysis: StaticAnalysis, root_dir: Path) -> No
                         long_flags = [f for f in flags if f.startswith("--")]
                         chosen = long_flags[0] if long_flags else flags[0]
                         dest = chosen.lstrip("-").replace("-", "_")
-                    arg_ctx = _resolve_argparse_ctx(node.func.value, ctx_vars)
+                    arg_ctx = receiver_ctx.get(id(node))
                     if arg_ctx is None or arg_ctx["kind"] != "parser":
                         arg_ctx = ROOT_PARSER_CTX
                     file_flags.append(

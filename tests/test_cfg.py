@@ -201,6 +201,45 @@ class ConfigConfessionsTests(unittest.TestCase):
             by_key = {p["key"]: p for p in data["lineage"]}
             self.assertEqual(by_key["batch_size"]["cli_flag"], "--batch-size [subcommand 'train']; --batch-size [subcommand 'eval']")
 
+    def test_reused_parser_names_do_not_cross_functions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp)
+            (proj / "exp.yaml").write_text("lr: 0.001\nepochs: 5\n", encoding="utf-8")
+            (proj / "main.py").write_text(
+                "import argparse\n"
+                "\n"
+                "def add_train(sub):\n"
+                "    p = sub.add_parser('train')\n"
+                "    p.add_argument('--lr', type=float, default=0.01)\n"
+                "\n"
+                "def add_eval(sub):\n"
+                "    p = sub.add_parser('eval')\n"
+                "    p.add_argument('--epochs', type=int, default=1)\n"
+                "\n"
+                "def build_train():\n"
+                "    parser = argparse.ArgumentParser()\n"
+                "    sub = parser.add_subparsers()\n"
+                "    p = sub.add_parser('train')\n"
+                "    p.add_argument('--lr', type=float, default=0.01)\n"
+                "\n"
+                "def build_eval():\n"
+                "    parser = argparse.ArgumentParser()\n"
+                "    sub = parser.add_subparsers()\n"
+                "    p = sub.add_parser('eval')\n"
+                "    p.add_argument('--epochs', type=int, default=1)\n",
+                encoding="utf-8",
+            )
+            out_json = proj / "out.json"
+            cfg.main(["audit", "--config-file", str(proj / "exp.yaml"), "--entry", str(proj / "main.py"),
+                      "--format", "json", "--output", str(out_json)])
+            data = json.loads(out_json.read_text(encoding="utf-8"))
+            titles = [f["title"] for f in data["findings"] if f["kind"] == "DEFAULT_CLASH" and f["key"] == "lr"]
+
+            self.assertTrue(titles)
+            for title in titles:
+                self.assertNotIn("subcommand 'eval'", title)
+            self.assertTrue(any("subcommand 'train'" in t for t in titles))
+
     def test_smoke_tracer_distinguishes_observed_vs_unobserved(self) -> None:
         res = run_smoke_trace(PLACEBO_DIR, "python train.py --config experiment.yaml", timeout=15.0)
         self.assertTrue(res.ran)
